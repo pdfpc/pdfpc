@@ -86,10 +86,12 @@ Maximal size (in units of kB) of a slide image to store it uncompressed in the
 cache (int, Default is 256).
 .TP
 .B current-height
+Deprecated, use \fBlayout\fR instead.
 Percentage of the height of the "main" presenter area to be used for the current
 slide (int, Default is 80).
 .TP
 .B current-size
+Deprecated, use \fBlayout\fR instead.
 Percentage of the width of the presenter screen to be used for the current slide
 (int, Default is 60).
 .TP
@@ -121,12 +123,56 @@ Show the final slide of an overlay group instead of the next slide. If the
 user reaches the last slide of the overlay group the next slide will be shown
 again.
 .TP
+.B layout
+Arrangement of the presenter window (string). It places these pieces:
+.RS
+.TP 12
+.B current
+the current slide
+.TP
+.B next
+the next slide
+.TP
+.B notes
+the notes
+.TP
+.B prev-page
+the previous page, overlays included
+.TP
+.B next-page
+the next page, overlays included
+.TP
+.B timer
+the timer
+.TP
+.B counter
+the slide counter
+.TP
+.B status
+the status icons
+.RE
+.IP
+\fBh(\fIa\fB,\fIb\fB,\fR...\fB)\fR places its parts side by side,
+\fBv(\fIa\fB,\fIb\fB,\fR...\fB)\fR stacks them top to bottom. A part
+followed by \fB:\fIN\fR gets \fIN\fR percent of its split; parts without a
+size share the rest equally. A piece left out is not shown; \fBcurrent\fR is
+required. The value may not contain spaces. Customization mode (Shift+c)
+makes every split draggable. If the value is not set, or invalid (pdfpc
+prints a warning), the layout is built from the deprecated options
+\fBcurrent-size\fR, \fBcurrent-height\fR, \fBnext-height\fR and
+\fBstatus-height\fR, which gives the default:
+.IP
+.nf
+v(h(v(current:80,h(prev-page,next-page)):60,v(next:70,notes)):90,h(status,timer,counter))
+.fi
+.TP
 .B move-on-mapped
 Dual-monitor full-screen window placement is a tricky business. Some window
 managers (e.g., FVWM) ignore the placement if made before the window is
 shown. This option enables a workaround (bool, Default is false).
 .TP
 .B next-height
+Deprecated, use \fBlayout\fR instead.
 Percentage of the height of the "main" presenter area to be used for the next
 slide (int, Default is 70).
 .TP
@@ -191,6 +237,7 @@ Set opacity of the area outside of the spotlight, in percent (int, default is
 Set the initial spotlight size, in pixels (int, default is 100).
 .TP
 .B status-height
+Deprecated, use \fBlayout\fR instead.
 Percentage of the height of the presenter screen left for the status area
 (timer, progress, icons), leaving (100 - status_height)% for the "main" area
 (int, Default is 10).
@@ -244,6 +291,14 @@ config file
 
 .RS
 option black-on-end true
+.RE
+
+.PP
+To put the next slide below the current one, and the timer, counter and notes
+to their right:
+
+.RS
+option layout h(v(current:60,next):65,v(timer:20,counter:10,notes))
 .RE
 
 .SH FILES

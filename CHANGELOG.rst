@@ -2,6 +2,13 @@
 pdfpc Changelog
 ===============
 
+Unreleased
+==========
+
+- Configurable presenter layout (``layout`` option)
+- Deprecate ``current-size``, ``current-height``, ``next-height`` and
+  ``status-height``
+
 Version 4.7.0
 =============
 
