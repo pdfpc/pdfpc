@@ -229,6 +229,13 @@ namespace pdfpc {
                 return;
             }
 
+            const string[] DEPRECATED = {"current-height", "current-size",
+                "next-height", "status-height"};
+            if (fields[1] in DEPRECATED) {
+                GLib.printerr("Warning: option '%s' is deprecated, use 'layout' instead\n",
+                    fields[1]);
+            }
+
             switch (fields[1]) {
                 case "black-on-end":
                     Options.black_on_end = bool.parse(fields[2]);
@@ -277,6 +284,9 @@ namespace pdfpc {
                     break;
                 case "final-slide":
                     Options.final_slide_overlay = bool.parse(fields[2]);
+                    break;
+                case "layout":
+                    Options.layout = fields[2];
                     break;
                 case "maximize-in-drawing":
                     Options.maximize_in_drawing = bool.parse(fields[2]);
