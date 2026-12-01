@@ -74,10 +74,16 @@ namespace pdfpc.Window {
 #if MDVIEW
         protected View.MarkdownView mdview;
 #endif
-        protected Gtk.Paned slide_views;
-        protected Gtk.Paned current_view_and_stricts;
-        protected Gtk.Paned next_view_and_notes;
-        protected Gtk.Paned full_layout;
+        /**
+         * Every split of the layout, made draggable in customization mode
+         */
+        protected Gee.List<Gtk.Paned> panes = new Gee.ArrayList<Gtk.Paned>();
+
+        /**
+         * The splits between the slide area and the current slide view,
+         * changed to maximize the current slide view
+         */
+        protected Gee.List<Gtk.Paned> current_panes = new Gee.ArrayList<Gtk.Paned>();
 
         /**
          * Timer for the presenation
@@ -137,8 +143,6 @@ namespace pdfpc.Window {
         /**
          * CSS provider for setting timer and slide progress font size
          */
-        protected Gtk.CssProvider bottom_text_css_provider;
-
         /**
          * Indication that the highlight tool is selected
          */
@@ -261,10 +265,9 @@ namespace pdfpc.Window {
         }
 
         public void set_customizable(bool onoff) {
-            enable_paned_handle(this.slide_views, onoff);
-            enable_paned_handle(this.current_view_and_stricts, onoff);
-            enable_paned_handle(this.next_view_and_notes, onoff);
-            enable_paned_handle(this.full_layout, onoff);
+            foreach (var paned in this.panes) {
+                enable_paned_handle(paned, onoff);
+            }
         }
 
         public bool current_view_maximized {
@@ -277,23 +280,19 @@ namespace pdfpc.Window {
                 return;
             }
 
-            int width, height;
-            if (onoff) {
-                width  = this.window_w;
-                height = this.current_view_and_stricts.get_allocated_height();
-                // save the current positions
-                this.slide_views.set_data<int>("position",
-                    this.slide_views.position);
-                this.current_view_and_stricts.set_data<int>("position",
-                    this.current_view_and_stricts.position);
-            } else {
-                // get the saved positions
-                width  = this.slide_views.get_data<int>("position");
-                height = this.current_view_and_stricts.get_data<int>("position");
+            foreach (var paned in this.current_panes) {
+                if (onoff) {
+                    // save the current position
+                    paned.set_data<int>("position", paned.position);
+                    if (paned.get_data<bool>("current-first")) {
+                        paned.position = paned.max_position;
+                    } else {
+                        paned.position = paned.min_position;
+                    }
+                } else {
+                    paned.position = paned.get_data<int>("position");
+                }
             }
-
-            this.slide_views.position = width;
-            this.current_view_and_stricts.position = height;
 
             this.current_view_maximized = onoff;
         }
@@ -397,49 +396,231 @@ namespace pdfpc.Window {
         }
 
         /**
-         * Set font size for the timer & slide progress widgets
-         **/
-        private void resize_bottom_texts(int height) {
-            const string css_template = ".bottomText { font-size: %dpx; }";
-            int font_size = (int) (0.7*height);
-            var bottom_css = css_template.printf(font_size);
+         * The font size for a text to fill a space of the given size: 70% of
+         * its height, but no wider than 90% of its width
+         */
+        private int fit_font_size(Gtk.Widget widget, string text,
+            int width, int height) {
+            const int SAMPLE_SIZE = 100;
+            var layout = widget.create_pango_layout(text);
+            var font = widget.get_pango_context().get_font_description().copy();
+            font.set_absolute_size(SAMPLE_SIZE*Pango.SCALE);
+            layout.set_font_description(font);
+            int text_width, text_height;
+            layout.get_pixel_size(out text_width, out text_height);
 
-            try {
-                this.bottom_text_css_provider.load_from_data(bottom_css, -1);
-            } catch (Error e) {
-                GLib.printerr("Warning: failed to set CSS for controls.\n");
+            int size = (int) (0.7*height);
+            if (text_width > 0) {
+                size = int.min(size, (int) (0.9*width*SAMPLE_SIZE/text_width));
             }
+            return size;
         }
 
         // Explicitly defined via CSS
         private int handle_thickness = 5;
 
-        private int bottom_height = 0;
+        private delegate void SizeChanged(int width, int height);
 
-        private void on_bottom_resize(Gtk.Allocation a) {
-            int height = a.height;
+        /**
+         * Call changed() with the new size of a widget whenever it changes
+         */
+        private void on_resize(Gtk.Widget widget, owned SizeChanged changed) {
+            int width = 0, height = 0;
+            widget.size_allocate.connect((a) => {
+                    if (a.width != width || a.height != height) {
+                        width = a.width;
+                        height = a.height;
+                        changed(width, height);
+                    }
+                });
+        }
 
-            // If any of the status icons is visible, there is a problem:
-            // unfortunately, Gtk.Icon is not shrinkable, so we try to detect
-            // an attempt to decrease the bottom pane height by checking
-            // whether the total height exceeds the vertical dimension of the
-            // window.
-            int jutting = this.slide_stack.get_allocated_height() +
-                height + handle_thickness - this.window_h;
-            if (jutting > 0) {
-                height -= jutting;
+        /**
+         * Wrap a widget so that a split can shrink it below the size of its
+         * content (text or icons), and call changed() with its new size to
+         * rescale the content
+         */
+        private Gtk.Widget shrinkable(Gtk.Widget child,
+            owned SizeChanged changed) {
+            var sw = new Gtk.ScrolledWindow(null, null);
+            sw.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.EXTERNAL);
+            sw.add(child);
+            // Scrolling here changes slides, as anywhere in the window
+            sw.scroll_event.connect(this.w_on_scroll);
+            this.on_resize(sw, (owned) changed);
+            return sw;
+        }
+
+        /**
+         * A shrinkable text (timer or slide counter) whose font fits its
+         * size, leaving room for the widest text it shows. User CSS for
+         * .bottomText overrides it.
+         */
+        private Gtk.Widget shrinkable_text(Gtk.Widget text, string widest) {
+            var provider = new Gtk.CssProvider();
+            text.get_style_context().add_provider(provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_FALLBACK);
+            return this.shrinkable(text, (width, height) => {
+                    var css = ".bottomText { font-size: %dpx; }".printf(
+                        this.fit_font_size(text, widest, width, height));
+                    try {
+                        provider.load_from_data(css, -1);
+                    } catch (Error e) {
+                        GLib.printerr("Warning: failed to set CSS for controls.\n");
+                    }
+                });
+        }
+
+        /**
+         * A page view framed to keep the page aspect ratio
+         */
+        private Gtk.Widget page_frame(Gtk.Widget view, float xalign) {
+            var frame = new Gtk.AspectFrame(null, xalign, 0.0f,
+                this.page_ratio, false);
+            frame.add(view);
+            return frame;
+        }
+
+        /**
+         * The layout from the layout option, or from the deprecated size
+         * options if it is not set or invalid
+         */
+        private LayoutNode load_layout() {
+            if (Options.layout != null) {
+                try {
+                    return Layout.parse(Options.layout);
+                } catch (LayoutError e) {
+                    GLib.printerr("Warning: invalid layout: %s\n", e.message);
+                }
             }
 
-            if (this.bottom_height != height) {
-                this.bottom_height = height;
+            try {
+                return Layout.parse(Layout.from_options(Options.current_size,
+                    Options.current_height, Options.next_height,
+                    Options.status_height));
+            } catch (LayoutError e) {
+                assert_not_reached();
+            }
+        }
 
-                this.reload_status_icons(height);
-                this.update_status_icons();
+        private float page_ratio;
 
-                this.resize_bottom_texts(height);
+        /**
+         * The node of the layout that is put in slide_stack, which also
+         * holds the overview, help and QR code
+         */
+        private LayoutNode slide_area;
 
-                this.overview.set_available_space(this.window_w,
-                    this.window_h - height);
+        private Gtk.Widget build_piece(LayoutPiece piece) {
+            switch (piece) {
+            case LayoutPiece.CURRENT:
+                return this.page_frame(this.overlay_layout, 0.5f);
+            case LayoutPiece.NEXT:
+                return this.page_frame(this.next_view, 0.5f);
+            case LayoutPiece.PREV_PAGE:
+                return this.page_frame(this.strict_prev_view, 0.0f);
+            case LayoutPiece.NEXT_PAGE:
+                return this.page_frame(this.strict_next_view, 1.0f);
+            case LayoutPiece.NOTES:
+                return this.notes_stack;
+            case LayoutPiece.TIMER:
+                return this.shrinkable_text(this.timer_label, "-00:00:00");
+            case LayoutPiece.COUNTER:
+                return this.shrinkable_text(this.slide_progress, "999/999");
+            case LayoutPiece.STATUS:
+                // The icon size depends on the height only
+                int icon_height = 0;
+                return this.shrinkable(this.status, (width, height) => {
+                        if (height != icon_height) {
+                            icon_height = height;
+                            this.reload_status_icons(height);
+                            this.update_status_icons();
+                        }
+                    });
+            default:
+                assert_not_reached();
+            }
+        }
+
+        /**
+         * Build the widgets of a layout node of the given size
+         */
+        private Gtk.Widget build_layout(LayoutNode node, int width,
+            int height) {
+            Gtk.Widget widget;
+            if (node.is_split) {
+                widget = this.build_split(node, 0, width, height);
+            } else {
+                widget = this.build_piece(node.piece);
+            }
+
+            if (node == this.slide_area) {
+                this.slide_stack.add_named(widget, "slides");
+                return this.slide_stack;
+            }
+            return widget;
+        }
+
+        /**
+         * Build parts first..n of a split as a chain of Gtk.Paned:
+         * Paned(part first, Paned(part first + 1, ...))
+         */
+        private Gtk.Widget build_split(LayoutNode node, int first,
+            int width, int height) {
+            var part = node.parts[first];
+            if (first == node.parts.size - 1) {
+                return this.build_layout(part, width, height);
+            }
+
+            int[] shares = node.shares();
+            int rest = 0;
+            for (int i = first; i < shares.length; i++) {
+                rest += shares[i];
+            }
+            int length = node.horizontal ? width : height;
+            int position = (int) (length*shares[first]/(double) rest);
+
+            // A page in a stack should not get more height than its width
+            // allows
+            if (!node.horizontal && !part.is_split && part.piece.is_page()) {
+                position = int.min(position, (int) (width/this.page_ratio));
+            }
+
+            var paned = create_paned(node.horizontal ?
+                Gtk.Orientation.HORIZONTAL : Gtk.Orientation.VERTICAL);
+            paned.position = position;
+            this.panes.add(paned);
+
+            Gtk.Widget first_widget, rest_widget;
+            if (node.horizontal) {
+                first_widget = this.build_layout(part, position, height);
+                rest_widget = this.build_split(node, first + 1,
+                    width - position - this.handle_thickness, height);
+            } else {
+                first_widget = this.build_layout(part, width, position);
+                rest_widget = this.build_split(node, first + 1,
+                    width, height - position - this.handle_thickness);
+            }
+            paned.pack1(first_widget, true, true);
+            paned.pack2(rest_widget, true, true);
+
+            return paned;
+        }
+
+        /**
+         * Collect the splits between the slide area and the current slide
+         * view, noting on which side of each the current slide view is
+         */
+        private void find_current_panes() {
+            Gtk.Widget child = this.overlay_layout;
+            for (var w = child.get_parent(); w != this.slide_stack;
+                child = w, w = w.get_parent()) {
+                var paned = w as Gtk.Paned;
+                if (paned != null) {
+                    paned.set_data<bool>("current-first",
+                        paned.get_child1() == child);
+                    this.current_panes.add(paned);
+                }
             }
         }
 
@@ -460,14 +641,8 @@ namespace pdfpc.Window {
             this.controller.decrease_font_size_request.connect(this.decrease_font_size);
 
             // TODO: update the page aspect ratio on document reload
-            float page_ratio = (float)
+            this.page_ratio = (float)
                 (metadata.get_page_width()/metadata.get_page_height());
-
-            // In most scenarios the current slide is displayed bigger than the
-            // next one. The option current_size represents the width this view
-            // should use as a percentage value.
-            int current_allocated_width = (int)
-                (this.window_w*Options.current_size/100.0);
 
             this.next_view = new View.Pdf.from_controllable_window(this,
                 false, false, true);
@@ -480,13 +655,6 @@ namespace pdfpc.Window {
             this.css_provider = new Gtk.CssProvider();
             Gtk.StyleContext.add_provider_for_screen(this.screen_to_use,
                 this.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_USER);
-
-            this.bottom_text_css_provider = new Gtk.CssProvider();
-            Gtk.StyleContext.add_provider_for_screen(this.screen_to_use,
-                this.bottom_text_css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_FALLBACK);
-
-            Gtk.AspectFrame frame;
 
             // TextView for notes in the slides
             this.notes_editor = new Gtk.TextView();
@@ -502,13 +670,11 @@ namespace pdfpc.Window {
 
             this.notes_view = new View.Pdf.from_controllable_window(this,
                 true, false);
-            frame = new Gtk.AspectFrame(null, 0.5f, 0.0f, page_ratio, false);
-            frame.add(this.notes_view);
-
             // The full notes stack
             this.notes_stack = new Gtk.Stack();
             this.notes_stack.add_named(notes_sw, "editor");
-            this.notes_stack.add_named(frame, "view");
+            this.notes_stack.add_named(this.page_frame(this.notes_view, 0.5f),
+                "view");
 #if MDVIEW
             // The Markdown rendering widget
             this.mdview = new View.MarkdownView();
@@ -576,62 +742,15 @@ namespace pdfpc.Window {
             this.slide_progress.width_chars = 7;
 
             this.status = new Gtk.Box(Gtk.Orientation.HORIZONTAL, 0);
+            // The icons must exist even if the layout does not show them;
+            // they are reloaded at their real size when shown
+            this.reload_status_icons(1);
 
             this.overview = new Overview(this.controller);
             this.overview.vexpand = true;
             this.overview.hexpand = true;
             this.overview.set_n_slides(this.controller.user_n_slides);
             this.controller.overview = this.overview;
-
-            this.slide_views = create_paned(Gtk.Orientation.HORIZONTAL);
-            this.slide_views.position = current_allocated_width;
-
-            var strict_views = new Gtk.Grid();
-            strict_views.column_homogeneous = true;
-            strict_views.row_homogeneous = true;
-            strict_views.column_spacing = 10;
-            frame = new Gtk.AspectFrame(null, 0.0f, 0.0f, page_ratio, false);
-            frame.add(this.strict_prev_view);
-            strict_views.attach(frame, 0, 0);
-            frame = new Gtk.AspectFrame(null, 1.0f, 0.0f, page_ratio, false);
-            frame.add(this.strict_next_view);
-            strict_views.attach(frame, 1, 0);
-
-            this.current_view_and_stricts =
-                create_paned(Gtk.Orientation.VERTICAL);
-
-            // Height of the window minus the status area and the Paned handle
-            var main_height = (1.0 - Options.status_height/100.0)*this.window_h;
-
-            double wheight1, wheight2;
-            wheight1 = Options.current_height/100.0*main_height;
-            wheight2 = current_allocated_width/page_ratio;
-            this.current_view_and_stricts.position =
-                (int) double.min(wheight1, wheight2);
-
-            frame = new Gtk.AspectFrame(null, 0.5f, 0.0f, page_ratio, false);
-            frame.add(overlay_layout);
-            this.current_view_and_stricts.pack1(frame, true, true);
-            this.current_view_and_stricts.pack2(strict_views, true, true);
-
-            this.slide_views.pack1(this.current_view_and_stricts, true, true);
-
-            this.next_view_and_notes = create_paned(Gtk.Orientation.VERTICAL);
-
-            var next_allocated_width = this.window_w - current_allocated_width
-                - this.handle_thickness;
-
-            wheight1 = Options.next_height/100.0*main_height;
-            wheight2 = next_allocated_width/page_ratio;
-            this.next_view_and_notes.position =
-                (int) double.min(wheight1, wheight2);
-
-            frame = new Gtk.AspectFrame(null, 0.5f, 0.0f, page_ratio, false);
-            frame.add(next_view);
-            this.next_view_and_notes.pack1(frame, true, true);
-
-            this.next_view_and_notes.pack2(this.notes_stack, true, true);
-            this.slide_views.pack2(this.next_view_and_notes, true, true);
 
             var help_sw = create_help_window();
 #if REST
@@ -649,8 +768,13 @@ namespace pdfpc.Window {
                     }
                 });
 #endif
+            // The slide area comes first in the stack, so it is shown first
             this.slide_stack = new Gtk.Stack();
-            this.slide_stack.add_named(this.slide_views, "slides");
+            this.on_resize(this.slide_stack, this.overview.set_available_space);
+            var layout = this.load_layout();
+            this.slide_area = layout.slide_area();
+            var top = this.build_layout(layout, this.window_w, this.window_h);
+            this.find_current_panes();
             this.slide_stack.add_named(this.overview, "overview");
             this.slide_stack.add_named(help_sw, "help");
 #if REST
@@ -658,21 +782,8 @@ namespace pdfpc.Window {
 #endif
             this.slide_stack.homogeneous = true;
 
-            var bottom_row = new Gtk.Box(Gtk.Orientation.HORIZONTAL, 0);
-            bottom_row.homogeneous = true;
-
-            bottom_row.pack_start(this.status);
-            bottom_row.pack_start(this.timer_label);
-            bottom_row.pack_start(this.slide_progress);
-            bottom_row.size_allocate.connect(this.on_bottom_resize);
-
-            this.full_layout = create_paned(Gtk.Orientation.VERTICAL);
-            this.full_layout.position = (int) main_height;
-            this.full_layout.pack1(this.slide_stack, true, true);
-            this.full_layout.pack2(bottom_row, true, true);
-
             var full_overlay = new Gtk.Overlay();
-            full_overlay.add(this.full_layout);
+            full_overlay.add(top);
 
             // maybe should be calculated based on screen dimensions?
             int toolbox_icon_height = 36;
@@ -796,8 +907,9 @@ namespace pdfpc.Window {
          * Ask for the page to jump to
          */
         public void ask_goto_page() {
-            // Ignore events coming from the presentation view
-            if (!this.is_active) {
+            // Ignore events coming from the presentation view, or if the
+            // layout hides the counter
+            if (!this.is_active || this.slide_progress.get_parent() == null) {
                 return;
             }
 
@@ -845,8 +957,9 @@ namespace pdfpc.Window {
          * Edit a note. Basically give focus to notes_editor
          */
         public void edit_note() {
-            // Ignore events coming from the presentation view
-            if (!this.is_active) {
+            // Ignore events coming from the presentation view, or if the
+            // layout hides the notes
+            if (!this.is_active || this.notes_stack.get_parent() == null) {
                 return;
             }
 
