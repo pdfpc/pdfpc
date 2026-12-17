@@ -2,6 +2,23 @@
 pdfpc Changelog
 ===============
 
+Version 4.8.0
+=============
+
+*Released: December 2026*
+
+- Windows installer package
+- New SVG app icon, assigned to the pdfpc windows
+- Bash completion script
+- Select monitors also by their index in the list
+- Bug fixes:
+  - Respect monitor selection also in windowed mode
+  - Correctly switch to full-screen after a window was moved between monitors
+  - Blacking out the screen now works in single-window mode as well
+  - Video playback controls work again
+  - A pending auto-advance no longer fires after moving to a slide without
+    auto-advance
+
 Version 4.7.0
 =============
 
