@@ -71,14 +71,9 @@ jobs:
                 scheme-basic
                 adjustbox
                 beamer
-                calc
-                etoolbox
-                hyperref
-                inputenc
-                menukeys
                 listings
+                menukeys
                 relsize
-                xspace
                 xstring
 
         - name: demo-slides
