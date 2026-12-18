@@ -225,7 +225,8 @@ if(WIN32)
     set_property(SOURCE "${_windows_rc}" APPEND PROPERTY OBJECT_DEPENDS "${_windows_ico}")
 endif()
 
-if(MINGW)
+option(BUNDLE_MINGW_DEPS "Bundle MinGW runtime dependencies on install" ON)
+if(MINGW AND BUNDLE_MINGW_DEPS)
     # Deployment of libraries for installation
     list(REMOVE_DUPLICATES _link_directories) # there should only be one directory here
     list(LENGTH _link_directories _len)
